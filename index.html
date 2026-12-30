@@ -168,10 +168,35 @@
     .moves{max-height:300px}
   }
   @media (prefers-reduced-motion:reduce){.result,.toast{animation:none;transition:none}}
+
+  /* lobby */
+  .lobby{max-width:1500px;margin:0 auto;padding:18px}
+  .lobby h1{font-size:26px;margin:4px 0 2px}.lobby .sub{color:#b8b4ae;margin-bottom:16px}
+  .tables{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+  .table{background:#262421;border-radius:14px;padding:14px;position:relative}
+  .table.live{box-shadow:inset 0 0 0 2px #81b64c}
+  .thead{display:flex;gap:8px;align-items:center;font-weight:800}
+  .badge{background:#3a3733;border-radius:6px;padding:1px 7px;font-size:12px}
+  .tstatus{margin-left:auto;color:#b8b4ae;font-weight:600;font-size:13px}
+  .live .tstatus{color:#a9d97c}
+  .seats{display:grid;grid-template-columns:1fr 92px 1fr;grid-template-rows:auto auto auto;align-items:center;justify-items:center;margin:10px 0;gap:4px}
+  .seat{text-align:center;background:none;color:#e8e6e3;padding:4px;border-radius:10px;width:100%}
+  .seat .av{width:52px;height:52px;border-radius:50%;margin:0 auto;display:flex;align-items:center;justify-content:center;position:relative}
+  .seat .av svg{width:36px;height:36px}
+  .seat.empty .av{border:2px dashed #57534e;color:#8f8a83;font-size:24px}
+  .seat.empty:hover .av{border-color:#81b64c;color:#a9d97c}
+  .watch{position:absolute;top:-7px;right:-12px;background:#81b64c;color:#fff;font-size:10px;font-weight:800;border-radius:8px;padding:1px 6px}
+  .sname{font-weight:700;font-size:14px;margin-top:3px}
+  .smeta{color:#b8b4ae;font-size:12px}.aitag{background:#57534e;border-radius:4px;padding:0 4px;font-size:10px}
+  .center{width:92px;height:92px;border-radius:10px;background:repeating-conic-gradient(#3a3733 0 25%,#2c2a27 0 50%) 0 0/23px 23px;display:flex;align-items:center;justify-content:center;font-weight:900;color:#cfcbc6}
+  .tfoot{display:flex;justify-content:space-between;color:#b8b4ae;font-size:13px}
+  .tfoot b{color:#a9d97c}
+  .hidden{display:none!important}
 </style>
 </head>
 <body>
-<div class="app">
+<div class="lobby" id="lobby"><h1>Bughouse</h1><div class="sub">2v2 · two boards · tap an empty seat to play, tap a league table to watch</div><div class="tables" id="tables"></div></div>
+<div class="app hidden" id="gameApp">
   <div class="stage">
     <!-- left reserve strip -->
     <div class="reserve" aria-label="Reserve pieces">
@@ -222,7 +247,7 @@
     <div class="panel-foot">
       <div class="footrow">
         <button class="btn-resign" id="btnResign" type="button">⚑ Resign</button>
-        <button class="btn-new" id="btnNew" type="button">New Game</button>
+        <button class="btn-new" id="btnNew" type="button">New Game</button><button class="btn-new" id="btnLobby" type="button">Lobby</button>
       </div>
     </div>
   </aside>
@@ -409,17 +434,18 @@ function notation(s,m,captured){
 }
 
 /* ================= game state ================= */
-var userColor="w";
+var userColor="w",spectate=false,currentPlayers=null,myTable=null,mySeat=null,isHost=false,stateVersion=0,pollTimer=null;
 var boards,reserves,clocks,gameOver,selected,selectedDrop,pendingPromo,chatMode,partnerMsg,moveNo;
 var botTimers={0:null,1:null},clockTimer=null,lastTick=0,flashReserve=null;
 
 function seatName(board,color){
+  if(currentPlayers&&currentPlayers[board+color])return currentPlayers[board+color];
   if(board===0&&color===userColor)return{name:"nzduckchess",sub:"You · Bughouse",av:"av-you",piece:userColor+"K"};
   if(board===0)return{name:"Rival Bot",sub:"Opponent",av:"av-rival",piece:opp(userColor)+"K"};
   if(color===opp(userColor))return{name:"Partner Bot",sub:"Your partner",av:"av-partner",piece:opp(userColor)+"K"};
   return{name:"Rival Partner",sub:"Opponent's partner",av:"av-rivalp",piece:userColor+"K"};
 }
-function isUserSeat(board,color){return board===0&&color===userColor}
+function isUserSeat(board,color){return !spectate&&board===0&&color===userColor}
 function teamOf(board,color){ // "you" team = user seat + partner seat
   return (board===0&&color===userColor)||(board===1&&color===opp(userColor))?"you":"rival";
 }
@@ -568,7 +594,7 @@ function doMove(boardIdx,m){
     endGame(teamOf(boardIdx,c),"checkmate",boardIdx);
     return;
   }
-  scheduleBots();
+  scheduleBots();pushState();
 }
 function pieceName(t){return{p:"pawn",n:"knight",b:"bishop",r:"rook",q:"queen"}[t]}
 
@@ -890,7 +916,102 @@ function playSound(kind){
   else if(kind==="lose")[392,330,262].forEach(function(f,i){tone(f,0.3,"triangle",0.12,i*0.16)});
 }
 
-newGame(false);
+
+/* ================= lobby + D1 sync ================= */
+var playerId=localStorage.getItem("bh_pid")||("p"+Math.random().toString(36).slice(2,10));
+localStorage.setItem("bh_pid",playerId);
+var myName=localStorage.getItem("bh_name")||"david";
+var SEATS=[{board:0,color:"w",label:"Board A · White"},{board:0,color:"b",label:"Board A · Black"},
+           {board:1,color:"b",label:"Board B · Black"},{board:1,color:"w",label:"Board B · White"}];
+var AVCOLORS=["#7a9e43","#5b4a68","#3f6d8e","#8e5a3f"];
+function api(path,body){return fetch("/api"+path,{method:body?"POST":"GET",headers:{"content-type":"application/json"},
+  body:body?JSON.stringify(body):undefined}).then(function(r){return r.json()}).catch(function(){return null})}
+function seatHTML(t,ix){
+  var st=t.seats.filter(function(x){return x.seat===ix})[0],def=SEATS[ix];
+  if(!st)return '<button class="seat empty" data-sit="'+t.id+':'+ix+'"><div class="av">+</div><div class="sname">Empty seat</div><div class="smeta">'+def.label+' · Tap to sit</div></button>';
+  var piece=(def.color)+"K";
+  return '<div class="seat"><div class="av" style="background:'+AVCOLORS[ix]+'">'+pieceSVG(piece)+
+    (t.status==="league"?'<span class="watch">Watch</span>':"")+'</div><div class="sname">'+st.name+'</div>'+
+    '<div class="smeta">★'+(st.rating||1200)+' · '+def.label+(st.kind==="bot"?' <span class="aitag">AI</span>':"")+'</div></div>';
+}
+function renderHall(h){
+  if(!h||!h.tables){document.getElementById("tables").innerHTML="<p>Hall offline — tap to retry.</p>";return}
+  document.getElementById("tables").innerHTML=h.tables.map(function(t){
+    var status=t.status==="league"?"● League live":t.status==="playing"?"● Playing":t.seats.length?"Waiting for a human":"Empty table";
+    var foot=t.status==="league"&&t.state?"League · Round "+t.state.round+" · Move "+t.state.move+"<br>Wins "+(t.state.wins||[]).join("-")
+      :"2v2 Teams · 3 min";
+    var action=t.status==="league"?"Tap to watch":t.status==="playing"?"Tap to watch":"Tap empty seat to join";
+    return '<div class="table'+(t.status!=="empty"?" live":"")+'" data-table="'+t.id+'"><div class="thead">Table '+t.id+
+      ' <span class="badge">2v2</span><span style="color:#b8b4ae;font-weight:600">Bughouse</span><span class="tstatus">'+status+'</span></div>'+
+      '<div class="seats"><div></div>'+seatHTML(t,0)+'<div></div>'+seatHTML(t,2)+'<div class="center">2v2</div>'+seatHTML(t,3)+
+      '<div></div>'+seatHTML(t,1)+'<div></div></div><div class="tfoot"><span>'+foot+'</span><b>'+action+'</b></div></div>';
+  }).join("");
+  document.querySelectorAll("[data-sit]").forEach(function(el){el.onclick=function(e){e.stopPropagation();
+    var a=el.getAttribute("data-sit").split(":");sit(+a[0],+a[1])}});
+  document.querySelectorAll(".table").forEach(function(el){el.onclick=function(){watch(+el.getAttribute("data-table"))}});
+}
+function refreshHall(){api("/hall").then(renderHall)}
+function playersFrom(t,myIx){
+  // rotate so my seat (or seat0 spectating) is board0/userColor
+  var def=SEATS[myIx];userColor=def.color;
+  var map={};t.seats.forEach(function(st){
+    var d=SEATS[st.seat];
+    var board=(d.board===def.board)?0:1;
+    map[board+d.color]={name:st.name,sub:(st.kind==="bot"?"AI · ":"")+"★"+(st.rating||1200),av:"av-you",piece:d.color+"K"};
+  });return map;
+}
+function enterGame(t,myIx,spec){
+  myTable=t.id;mySeat=myIx;stateVersion=t.version||0;spectate=spec;isHost=(t.host===playerId)||spec&&t.status==="league";
+  currentPlayers=playersFrom(t,myIx);
+  document.getElementById("lobby").classList.add("hidden");
+  document.getElementById("gameApp").classList.remove("hidden");
+  clearInterval(pollTimer);
+  if(spec||!isHost){ // apply server state, poll
+    if(t.state&&t.state.boards)applyState(t.state);
+    else newGame(true);
+    pollTimer=setInterval(pollState,1500);
+  }else{newGame(true);pushState();
+    pollTimer=setInterval(function(){api("/heartbeat",{playerId:playerId})},20000);}
+}
+function sit(table,seat){
+  api("/sit",{playerId:playerId,name:myName,table:table,seat:seat}).then(function(h){
+    if(!h||h.error){refreshHall();return}
+    var t=h.tables.filter(function(x){return x.id===table})[0];
+    enterGame(t,seat,false);
+  });
+}
+function watch(table){
+  api("/hall").then(function(h){var t=h.tables.filter(function(x){return x.id===table})[0];
+    if(t.status==="empty")return;enterGame(t,0,true)});
+}
+function serialize(){return {boards:boards,reserves:reserves,clocks:clocks,gameOver:gameOver,
+  round:1,move:Math.max(boards[0].hist.length,boards[1].hist.length),wins:[0,0,0,0]}}
+function pushState(){
+  if(myTable==null)return;
+  if(!isHost&&spectate)return;
+  api("/state",{playerId:playerId,table:myTable,state:serialize(),version:stateVersion}).then(function(r){
+    if(r&&r.version)stateVersion=r.version});
+}
+function applyState(st){
+  if(!st||!st.boards)return;
+  boards=st.boards;reserves=st.reserves;clocks=st.clocks;gameOver=!!st.gameOver;
+  render();if(spectate)scheduleBots();
+}
+function pollState(){
+  api("/hall").then(function(h){if(!h)return;
+    var t=h.tables.filter(function(x){return x.id===myTable})[0];if(!t)return;
+    if(t.version!==stateVersion){stateVersion=t.version;if(t.state)applyState(t.state)}
+  });
+}
+document.getElementById("btnLobby").onclick=function(){
+  clearInterval(pollTimer);clearTimeout(botTimers[0]);clearTimeout(botTimers[1]);
+  api("/leave",{playerId:playerId}).then(refreshHall);
+  document.getElementById("gameApp").classList.add("hidden");
+  document.getElementById("lobby").classList.remove("hidden");
+  myTable=null;spectate=false;refreshHall();
+};
+refreshHall();setInterval(function(){
+  if(!document.getElementById("lobby").classList.contains("hidden"))refreshHall()},3000);
 </script>
 </body>
 </html>
