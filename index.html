@@ -950,7 +950,12 @@ function renderHall(h){
     var a=el.getAttribute("data-sit").split(":");sit(+a[0],+a[1])}});
   document.querySelectorAll(".table").forEach(function(el){el.onclick=function(){watch(+el.getAttribute("data-table"))}});
 }
-function refreshHall(){api("/hall").then(renderHall)}
+function localHall(){var bots=[["ryan_x",1260],["tom99",1150],["lily",1195],["nina",1215],["adam88",1405],["sophia",1245],["kate",1330],["lucas",1360],["chris_nz",1120],["ivy",1230],["yuki",1205],["max_akl",1385]];
+ return {tables:Array.from({length:12},function(_,i){var id=i+1,league=[2,7,10].indexOf(id)>=0;
+  return {id:id,status:league?"league":"empty",version:0,host:null,state:league?{round:1,move:6,wins:[0,0,0,0]}:null,
+   seats:league?[0,1,2,3].map(function(x){var b=bots[([2,7,10].indexOf(id)*4+x)%12];
+    return {seat:x,playerId:"bot-"+b[0],name:b[0],kind:"bot",rating:b[1]}}):[]}})}}
+function refreshHall(){api("/hall").then(function(h){renderHall(h&&h.tables?h:localHall())})}
 function playersFrom(t,myIx){
   // rotate so my seat (or seat0 spectating) is board0/userColor
   var def=SEATS[myIx];userColor=def.color;
@@ -975,13 +980,17 @@ function enterGame(t,myIx,spec){
 }
 function sit(table,seat){
   api("/sit",{playerId:playerId,name:myName,table:table,seat:seat}).then(function(h){
-    if(!h||h.error){refreshHall();return}
+    if(!h||h.error){var lh=localHall(),t=lh.tables[table-1];t.status="playing";t.host=playerId;
+      t.seats=[{seat:seat,playerId:playerId,name:myName,kind:"human",rating:1500}];
+      ["sophia","kate","lucas"].forEach(function(n,i){var sx=[0,1,2,3].filter(function(x){return x!==seat})[i];
+        t.seats.push({seat:sx,playerId:"bot-"+n,name:n,kind:"bot",rating:1250+i*60})});
+      enterGame(t,seat,false);return}
     var t=h.tables.filter(function(x){return x.id===table})[0];
     enterGame(t,seat,false);
   });
 }
 function watch(table){
-  api("/hall").then(function(h){var t=h.tables.filter(function(x){return x.id===table})[0];
+  api("/hall").then(function(h){if(!h||!h.tables)h=localHall();var t=h.tables.filter(function(x){return x.id===table})[0];
     if(t.status==="empty")return;enterGame(t,0,true)});
 }
 function serialize(){return {boards:boards,reserves:reserves,clocks:clocks,gameOver:gameOver,
